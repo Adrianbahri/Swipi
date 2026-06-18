@@ -10,9 +10,22 @@
 		3ADF7FB52FE2E88F00DAEAC2 /* CleanSwipe.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CleanSwipe.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		3AB0F2BE2FE2ECE700461DD8 /* Exceptions for "CleanSwipe" folder in "CleanSwipe" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 3ADF7FB42FE2E88F00DAEAC2 /* CleanSwipe */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		3ADF7FB72FE2E88F00DAEAC2 /* CleanSwipe */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				3AB0F2BE2FE2ECE700461DD8 /* Exceptions for "CleanSwipe" folder in "CleanSwipe" target */,
+			);
 			path = CleanSwipe;
 			sourceTree = "<group>";
 		};
@@ -256,6 +269,8 @@
 				DEVELOPMENT_TEAM = QPSH8UB36D;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = CleanSwipe/Info.plist;
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Aplikasi ini butuh akses ke galeri untuk membersihkan ruang penyimpanan.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -288,6 +303,8 @@
 				DEVELOPMENT_TEAM = QPSH8UB36D;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = CleanSwipe/Info.plist;
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "Aplikasi ini butuh akses ke galeri untuk membersihkan ruang penyimpanan.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
