@@ -24,19 +24,27 @@ struct MediaItem: Identifiable, Hashable {
         self.filename = filename
     }
     
-    var sizeString: String {
+    private static let sharedByteFormatter: ByteCountFormatter = {
         let formatter = ByteCountFormatter()
         formatter.allowedUnits = [.useMB, .useGB]
         formatter.countStyle = .file
-        return formatter.string(fromByteCount: size)
+        return formatter
+    }()
+
+    private static let sharedDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        return formatter
+    }()
+
+    var sizeString: String {
+        Self.sharedByteFormatter.string(fromByteCount: size)
     }
     
     var formattedDate: String {
         guard let date = creationDate else { return "Unknown Date" }
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeStyle = .short
-        return formatter.string(from: date)
+        return Self.sharedDateFormatter.string(from: date)
     }
     
     var isVideo: Bool {

@@ -21,6 +21,17 @@ class SwipeCleanerViewModel: ObservableObject {
     }
     private var actionHistory: [ActionType] = []
     
+    var canUndo: Bool { !actionHistory.isEmpty }
+
+    func commitDecisions() {
+        let manager = DeleteQueueManager.shared
+        manager.enqueue(itemsToDelete)
+        manager.enqueueKept(itemsToKeep.map(\.id))
+        itemsToDelete.removeAll()
+        itemsToKeep.removeAll()
+        actionHistory.removeAll()
+    }
+
     func loadMedia(from allMedia: [MediaItem]) {
         self.allMedia = allMedia
         
@@ -109,6 +120,7 @@ class SwipeCleanerViewModel: ObservableObject {
             queue.remove(at: index)
             itemsToDelete.append(item)
             actionHistory.append(.delete(item))
+            if queue.isEmpty { applyFilters() }
         }
     }
     
@@ -117,6 +129,7 @@ class SwipeCleanerViewModel: ObservableObject {
             queue.remove(at: index)
             itemsToKeep.append(item)
             actionHistory.append(.keep(item))
+            if queue.isEmpty { applyFilters() }
         }
     }
     
@@ -125,10 +138,9 @@ class SwipeCleanerViewModel: ObservableObject {
         switch lastAction {
         case .delete(let item):
             itemsToDelete.removeAll(where: { $0.id == item.id })
-            queue.insert(item, at: 0)
         case .keep(let item):
             itemsToKeep.removeAll(where: { $0.id == item.id })
-            queue.insert(item, at: 0)
         }
+        applyFilters()
     }
 }

@@ -7,15 +7,27 @@ class PhotoManager: ObservableObject {
     
     static let shared = PhotoManager()
     
-    // Size cache for instant re-launch
-    private let sizesCacheKey = "cachedAssetSizes"
+    // Dedicated disk cache in Library/Caches so UserDefaults never bloats cold launch on the main thread
+    private let legacySizesCacheKey = "cachedAssetSizes"
+    private let legacyFilenameCacheKey = "cachedAssetFilenames"
     private var sizesCache: [String: Int64] = [:]
-    private let filenameCacheKey = "cachedAssetFilenames"
     private var filenameCache: [String: String] = [:]
+    private var isFetching = false
+
+    private struct DiskMediaCache: Codable {
+        let sizes: [String: Int64]
+        let filenames: [String: String]
+    }
+
+    private var cacheFileURL: URL {
+        let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return cachesDir.appendingPathComponent("swipi_media_cache.plist")
+    }
     
     private init() {
         self.authorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        loadSizesCache()
+        sizeFetchQueue.async { self.loadSizesCache() }
     }
     
     func requestPermission(completion: @escaping (Bool) -> Void) {
@@ -29,16 +41,17 @@ class PhotoManager: ObservableObject {
     
     // MARK: - Photo Loading & Size Calculation (Optimized)
     
-    private let sizeFetchQueue = DispatchQueue(label: "com.cleanswipe.sizefetch", qos: .background)
+    private let sizeFetchQueue = DispatchQueue(label: "com.cleanswipe.sizefetch", qos: .utility)
     
     func fetchAllMedia(
         onInitialLoad: @escaping ([MediaItem]) -> Void,
         onSizesUpdated: @escaping ([String: Int64]) -> Void,
         onComplete: @escaping () -> Void
     ) {
-        // Run the initial light fetch on a high-priority queue to keep UI snappy
-        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
-            guard let self = self else { return }
+        sizeFetchQueue.async { [weak self] in
+            guard let self = self, !self.isFetching else { return }
+            self.isFetching = true
+            defer { self.isFetching = false }
             
             let fetchOptions = PHFetchOptions()
             fetchOptions.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
@@ -112,55 +125,31 @@ class PhotoManager: ObservableObject {
             }
             
             // Process uncached assets serially in the background
-            self.sizeFetchQueue.async { [weak self] in
-                guard let self = self else { return }
-                
-                var newSizes: [String: Int64] = [:]
-                var newFilenames: [String: String] = [:]
-                var batchSizes: [String: Int64] = [:]
-                
-                let batchSize = 30
-                var processedCount = 0
-                
-                for asset in assetsToProcess {
-                    let assetID = asset.localIdentifier
-                    
-                    // Fetch resources for this asset
-                    let resourceArray = PHAssetResource.assetResources(for: asset)
-                    let size = resourceArray.reduce(0) { (result, resource) -> Int64 in
-                        let fileSize = resource.value(forKey: "fileSize") as? Int64 ?? 0
-                        return result + fileSize
-                    }
-                    let filename = resourceArray.first?.originalFilename ?? ""
-                    
-                    newSizes[assetID] = size
-                    newFilenames[assetID] = filename
-                    batchSizes[assetID] = size
-                    
-                    processedCount += 1
-                    
-                    // Periodically notify UI to update sizes of loaded media
-                    if processedCount % batchSize == 0 || processedCount == assetsToProcess.count {
-                        let currentBatch = batchSizes
-                        batchSizes.removeAll()
-                        
-                        DispatchQueue.main.async {
-                            onSizesUpdated(currentBatch)
-                        }
-                    }
-                    
-                    // Introduce a tiny sleep of 1ms between queries to keep the device cool and let other disk I/O proceed
-                    usleep(1000)
+            var newSizes: [String: Int64] = [:]
+            var newFilenames: [String: String] = [:]
+
+            for asset in assetsToProcess {
+                let assetID = asset.localIdentifier
+
+                // Fetch resources for this asset
+                let resourceArray = PHAssetResource.assetResources(for: asset)
+                let size = resourceArray.reduce(0) { (result, resource) -> Int64 in
+                    let fileSize = resource.value(forKey: "fileSize") as? Int64 ?? 0
+                    return result + fileSize
                 }
-                
-                // Update internal caches and save
-                DispatchQueue.main.async {
-                    self.sizesCache.merge(newSizes) { _, new in new }
-                    self.filenameCache.merge(newFilenames) { _, new in new }
-                    self.saveSizesCache()
-                    onComplete()
-                }
+                let filename = resourceArray.first?.originalFilename ?? ""
+
+                newSizes[assetID] = size
+                newFilenames[assetID] = filename
             }
+
+            self.sizesCache.merge(newSizes) { _, new in new }
+            self.filenameCache.merge(newFilenames) { _, new in new }
+            DispatchQueue.main.async {
+                onSizesUpdated(newSizes)
+                onComplete()
+            }
+            self.saveSizesCache()
         }
     }
     
@@ -174,27 +163,42 @@ class PhotoManager: ObservableObject {
         }
     }
     
-    // MARK: - Size Cache Persistence
-    
+    // MARK: - Size Cache Persistence (Binary Plist in Caches, Off Main Thread)
+
     private func loadSizesCache() {
-        if let data = UserDefaults.standard.data(forKey: sizesCacheKey),
+        let url = cacheFileURL
+        if let data = try? Data(contentsOf: url),
+           let decoded = try? PropertyListDecoder().decode(DiskMediaCache.self, from: data) {
+            self.sizesCache = decoded.sizes
+            self.filenameCache = decoded.filenames
+            return
+        }
+
+        // One-time migration from legacy UserDefaults keys so future cold launches stay fast
+        var migrated = false
+        if let data = UserDefaults.standard.data(forKey: legacySizesCacheKey),
            let decoded = try? JSONDecoder().decode([String: Int64].self, from: data) {
             self.sizesCache = decoded
+            migrated = true
         }
-        if let data = UserDefaults.standard.data(forKey: filenameCacheKey),
+        if let data = UserDefaults.standard.data(forKey: legacyFilenameCacheKey),
            let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
             self.filenameCache = decoded
+            migrated = true
+        }
+        if migrated {
+            saveSizesCache()
+            UserDefaults.standard.removeObject(forKey: legacySizesCacheKey)
+            UserDefaults.standard.removeObject(forKey: legacyFilenameCacheKey)
         }
     }
-    
+
     private func saveSizesCache() {
-        DispatchQueue.global(qos: .utility).async {
-            if let encoded = try? JSONEncoder().encode(self.sizesCache) {
-                UserDefaults.standard.set(encoded, forKey: self.sizesCacheKey)
-            }
-            if let encoded = try? JSONEncoder().encode(self.filenameCache) {
-                UserDefaults.standard.set(encoded, forKey: self.filenameCacheKey)
-            }
+        let payload = DiskMediaCache(sizes: self.sizesCache, filenames: self.filenameCache)
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        if let encoded = try? encoder.encode(payload) {
+            try? encoded.write(to: cacheFileURL, options: .atomic)
         }
     }
 }

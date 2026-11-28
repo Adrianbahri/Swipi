@@ -1,6 +1,7 @@
 import SwiftUI
 import Photos
 import PhotosUI
+import UIKit
 
 struct CellFramePreference: PreferenceKey {
     typealias Value = [String: CGRect]
@@ -11,53 +12,74 @@ struct CellFramePreference: PreferenceKey {
 }
 
 struct SkeletonCell: View {
-    @State private var isAnimating = false
-    
     var body: some View {
-        RoundedRectangle(cornerRadius: 4)
-            .fill(Color(red: 39/255, green: 39/255, blue: 41/255))
-            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 100, maxHeight: 120)
-            .opacity(isAnimating ? 0.4 : 1.0)
-            .onAppear {
-                withAnimation(Animation.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) {
-                    isAnimating = true
-                }
-            }
+        Rectangle()
+            .fill(SwipiTheme.bandAlt)
+            .aspectRatio(1, contentMode: .fill)
     }
 }
 
 struct MediaListView: View {
     @StateObject var viewModel: MediaListViewModel
     @ObservedObject private var queueManager = DeleteQueueManager.shared
+    @Environment(\.dismiss) private var dismiss
     let title: String
-    
+    var isEmbedded: Bool = false
+
     @State private var isSelectMode = false
     @State private var previewItem: MediaItem? = nil
     @State private var cellFrames: [String: CGRect] = [:]
     @State private var dragStartItemID: String? = nil
     @State private var initiallySelectedItems: Set<MediaItem> = []
-    
-    let columns = [
-        GridItem(.adaptive(minimum: 100, maximum: 120), spacing: 2)
-    ]
-    
+
+    // Exact 3-column Apple Photos square grid — consistent across iPhone SE, iPhone 17, and Pro Max
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 3)
+
     var body: some View {
-        ZStack(alignment: .bottom) {
-            ScrollView {
+        ZStack {
+            SwipiTheme.canvas.ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                topNavBar
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 12)
+
                 if viewModel.isLoading {
-                    // Skeleton Grid Layout
-                    LazyVGrid(columns: columns, spacing: 2) {
-                        ForEach(0..<18, id: \.self) { _ in
-                            SkeletonCell()
+                    ScrollView(showsIndicators: false) {
+                        LazyVGrid(columns: columns, spacing: 2) {
+                            ForEach(0..<18, id: \.self) { _ in
+                                SkeletonCell()
+                            }
                         }
                     }
-                    .padding(.top, 2)
+                } else if viewModel.items.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "photo.on.rectangle")
+                            .font(.system(size: 36, weight: .light))
+                            .foregroundColor(SwipiTheme.textSecondary)
+                        Text("No \(title.lowercased()) found")
+                            .font(.system(size: 21, weight: .semibold))
+                            .tracking(0.231)
+                            .foregroundColor(SwipiTheme.textPrimary)
+                        Text("All items in this category have been cleaned or queued.")
+                            .font(.system(size: 14, weight: .regular))
+                            .tracking(-0.224)
+                            .foregroundColor(SwipiTheme.textSecondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 36)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    // Loaded Grid Layout
-                    LazyVGrid(columns: columns, spacing: 2) {
-                        ForEach(viewModel.items) { item in
-                            MediaGridCell(item: item, isSelected: viewModel.selectedItems.contains(item), isSelectMode: isSelectMode)
-                                .equatable() // Optimization 1: Prevent unnecessary redraws
+                    ScrollView(showsIndicators: false) {
+                        LazyVGrid(columns: columns, spacing: 2) {
+                            ForEach(viewModel.items) { item in
+                                MediaGridCell(
+                                    item: item,
+                                    isSelected: viewModel.selectedItems.contains(item),
+                                    isSelectMode: isSelectMode
+                                )
+                                .equatable()
                                 .background(
                                     Group {
                                         if isSelectMode {
@@ -70,132 +92,205 @@ struct MediaListView: View {
                                 )
                                 .onTapGesture {
                                     if isSelectMode {
+                                        UISelectionFeedbackGenerator().selectionChanged()
                                         viewModel.toggleSelection(for: item)
                                     } else {
                                         previewItem = item
                                     }
                                 }
+                            }
+                        }
+                        .padding(.bottom, 24)
+                        .coordinateSpace(name: "grid")
+                        .gesture(
+                            isSelectMode ?
+                            DragGesture(minimumDistance: 10)
+                                .onChanged { value in
+                                    let location = value.location
+                                    let startLocation = value.startLocation
+
+                                    if dragStartItemID == nil {
+                                        if let startID = cellFrames.first(where: { $0.value.contains(startLocation) })?.key {
+                                            dragStartItemID = startID
+                                            initiallySelectedItems = viewModel.selectedItems
+                                        }
+                                    }
+
+                                    guard let startID = dragStartItemID,
+                                          let currentID = cellFrames.first(where: { $0.value.contains(location) })?.key else {
+                                        return
+                                    }
+
+                                    guard let startIndex = viewModel.items.firstIndex(where: { $0.id == startID }),
+                                          let currentIndex = viewModel.items.firstIndex(where: { $0.id == currentID }) else {
+                                        return
+                                    }
+
+                                    let minIdx = min(startIndex, currentIndex)
+                                    let maxIdx = max(startIndex, currentIndex)
+                                    let rangeItems = viewModel.items[minIdx...maxIdx]
+
+                                    let wasSelected = initiallySelectedItems.contains(where: { $0.id == startID })
+                                    let selectMode = !wasSelected
+
+                                    var newSelection = initiallySelectedItems
+                                    for item in rangeItems {
+                                        if selectMode {
+                                            newSelection.insert(item)
+                                        } else {
+                                            newSelection.remove(item)
+                                        }
+                                    }
+                                    viewModel.selectedItems = newSelection
+                                }
+                                .onEnded { _ in
+                                    dragStartItemID = nil
+                                    initiallySelectedItems = []
+                                }
+                            : nil
+                        )
+                    }
+                    .onPreferenceChange(CellFramePreference.self) { frames in
+                        if isSelectMode {
+                            self.cellFrames = frames
                         }
                     }
-                    .coordinateSpace(name: "grid") // Optimization 2: Static coordinate space on Grid content
-                    .gesture(
-                        isSelectMode ?
-                        DragGesture(minimumDistance: 10)
-                            .onChanged { value in
-                                let location = value.location
-                                let startLocation = value.startLocation
-                                
-                                if dragStartItemID == nil {
-                                    if let startID = cellFrames.first(where: { $0.value.contains(startLocation) })?.key {
-                                        dragStartItemID = startID
-                                        initiallySelectedItems = viewModel.selectedItems
-                                    }
+                    .safeAreaInset(edge: .bottom) {
+                        if isSelectMode && !viewModel.selectedItems.isEmpty {
+                            VStack(spacing: 0) {
+                                AzurePillButton(
+                                    title: "Move \(viewModel.selectedItems.count) to Queue",
+                                    icon: "trash.fill",
+                                    tint: SwipiTheme.dangerRed
+                                ) {
+                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                    queueManager.enqueue(Array(viewModel.selectedItems))
+                                    viewModel.deselectAll()
+                                    isSelectMode = false
                                 }
-                                
-                                guard let startID = dragStartItemID,
-                                      let currentID = cellFrames.first(where: { $0.value.contains(location) })?.key else {
-                                    return
-                                }
-                                
-                                guard let startIndex = viewModel.items.firstIndex(where: { $0.id == startID }),
-                                      let currentIndex = viewModel.items.firstIndex(where: { $0.id == currentID }) else {
-                                    return
-                                }
-                                
-                                let minIdx = min(startIndex, currentIndex)
-                                let maxIdx = max(startIndex, currentIndex)
-                                let rangeItems = viewModel.items[minIdx...maxIdx]
-                                
-                                let wasSelected = initiallySelectedItems.contains(where: { $0.id == startID })
-                                let selectMode = !wasSelected
-                                
-                                var newSelection = initiallySelectedItems
-                                for item in rangeItems {
-                                    if selectMode {
-                                        newSelection.insert(item)
-                                    } else {
-                                        newSelection.remove(item)
-                                    }
-                                }
-                                viewModel.selectedItems = newSelection
+                                .padding(.horizontal, 20)
+                                .padding(.vertical, 12)
                             }
-                            .onEnded { _ in
-                                dragStartItemID = nil
-                                initiallySelectedItems = []
-                            }
-                        : nil
-                    )
-                    .padding(.top, 2)
-                    .padding(.bottom, 90) // Ensure content isn't clipped behind floating button
-                }
-            }
-            .onPreferenceChange(CellFramePreference.self) { frames in
-                if isSelectMode {
-                    self.cellFrames = frames
-                }
-            }
-            
-            // Modern Floating Delete Button
-            if isSelectMode && !viewModel.selectedItems.isEmpty {
-                Button(action: {
-                    queueManager.enqueue(Array(viewModel.selectedItems))
-                    withAnimation {
-                        viewModel.items.removeAll { viewModel.selectedItems.contains($0) }
+                            .background(
+                                SwipiTheme.bandAlt
+                                    .overlay(
+                                        Rectangle()
+                                            .fill(SwipiTheme.hairline)
+                                            .frame(height: 0.5),
+                                        alignment: .top
+                                    )
+                            )
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
                     }
-                    viewModel.deselectAll()
-                    isSelectMode = false
-                }) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "trash.fill")
-                        Text("Trash Selected (\(viewModel.selectedItems.count))")
-                    }
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 28)
-                    .padding(.vertical, 14)
-                    .background(Color.red)
-                    .cornerRadius(28)
-                    .shadow(color: Color.red.opacity(0.4), radius: 10, x: 0, y: 5)
                 }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-                .padding(.bottom, 20)
             }
         }
-        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: isSelectMode && !viewModel.selectedItems.isEmpty)
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                HStack(spacing: 12) {
-                    if isSelectMode {
-                        Button(viewModel.selectedItems.count == viewModel.items.count ? "Deselect All" : "Select All") {
-                            if viewModel.selectedItems.count == viewModel.items.count {
-                                viewModel.deselectAll()
-                            } else {
-                                viewModel.selectAll()
+        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: isSelectMode && !viewModel.selectedItems.isEmpty)
+        .toolbar(.hidden, for: .navigationBar)
+        .fullScreenCover(item: $previewItem) { item in
+            MediaPreviewView(item: item, onDelete: {
+                queueManager.enqueue([item])
+                previewItem = nil
+            })
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    // MARK: - Responsive Top Navigation Bar
+    private var topNavBar: some View {
+        HStack(spacing: 10) {
+            if !isEmbedded {
+                DarkCircleIconButton(icon: "arrow.left", accessibilityLabel: "Back") {
+                    dismiss()
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.system(size: 17, weight: .semibold))
+                    .tracking(-0.374)
+                    .foregroundColor(SwipiTheme.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                if !viewModel.isLoading {
+                    Text("\(viewModel.items.count) items")
+                        .font(.system(size: 12, weight: .regular))
+                        .monospacedDigit()
+                        .tracking(-0.12)
+                        .foregroundColor(SwipiTheme.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+            .layoutPriority(1)
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 8) {
+                if !isSelectMode && !viewModel.items.isEmpty {
+                    Menu {
+                        ForEach(MediaSortOption.allCases) { option in
+                            Button {
+                                UISelectionFeedbackGenerator().selectionChanged()
+                                viewModel.setSortOption(option)
+                            } label: {
+                                if viewModel.sortOption == option {
+                                    Label(option.rawValue, systemImage: "checkmark")
+                                } else {
+                                    Text(option.rawValue)
+                                }
                             }
                         }
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .fill(SwipiTheme.controlSurface)
+                            Image(systemName: "arrow.up.arrow.down")
+                                .font(.system(size: 14, weight: .regular))
+                                .foregroundColor(SwipiTheme.textPrimary)
+                        }
+                        .frame(width: 44, height: 44)
                     }
-                    
-                    Button(isSelectMode ? "Cancel" : "Select") {
+                    .accessibilityLabel("Sort media")
+                }
+
+                if isSelectMode && !viewModel.items.isEmpty {
+                    Button(viewModel.selectedItems.count == viewModel.items.count ? "None" : "All") {
+                        if viewModel.selectedItems.count == viewModel.items.count {
+                            viewModel.deselectAll()
+                        } else {
+                            viewModel.selectAll()
+                        }
+                    }
+                    .font(.system(size: 14, weight: .semibold))
+                    .tracking(-0.224)
+                    .foregroundColor(SwipiTheme.textPrimary)
+                    .padding(.horizontal, 12)
+                    .frame(height: 44)
+                    .background(Capsule().fill(SwipiTheme.controlSurface))
+                    .buttonStyle(AppleScaleButtonStyle())
+                }
+
+                if !viewModel.items.isEmpty {
+                    Button(isSelectMode ? "Done" : "Select") {
                         isSelectMode.toggle()
                         if !isSelectMode {
                             viewModel.deselectAll()
                             self.cellFrames.removeAll()
                         }
                     }
-                    .bold()
+                    .font(.system(size: 14, weight: .semibold))
+                    .tracking(-0.224)
+                    .foregroundColor(isSelectMode ? SwipiTheme.onGreenInk : SwipiTheme.linkGreenOnDark)
+                    .padding(.horizontal, 14)
+                    .frame(height: 44)
+                    .background(
+                        Capsule()
+                            .fill(isSelectMode ? SwipiTheme.accentGreen : SwipiTheme.controlSurface)
+                    )
+                    .buttonStyle(AppleScaleButtonStyle())
                 }
             }
-        }
-        .fullScreenCover(item: $previewItem) { item in
-            MediaPreviewView(item: item, onDelete: {
-                queueManager.enqueue([item])
-                withAnimation {
-                    viewModel.items.removeAll { $0.id == item.id }
-                }
-                previewItem = nil
-            })
         }
     }
 }
@@ -206,84 +301,109 @@ struct MediaGridCell: View, Equatable {
     let isSelectMode: Bool
     @State private var image: UIImage? = nil
     @State private var requestID: PHImageRequestID? = nil
-    
+
     static func == (lhs: MediaGridCell, rhs: MediaGridCell) -> Bool {
         return lhs.item.id == rhs.item.id &&
                lhs.isSelected == rhs.isSelected &&
                lhs.isSelectMode == rhs.isSelectMode
     }
-    
+
     var body: some View {
-        ZStack(alignment: .bottomTrailing) {
-            if let img = image {
-                Image(uiImage: img)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 100, maxHeight: 120)
-                    .clipped()
-            } else {
-                Color.gray.opacity(0.3)
-                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 100, maxHeight: 120)
-            }
-            
-            if isSelected {
-                Color.black.opacity(0.4)
-            }
-            
-            // Checkmark in the top-right corner
-            if isSelectMode {
-                VStack {
-                    HStack {
-                        Spacer()
-                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                            .font(.system(size: 20))
-                            .foregroundColor(isSelected ? .blue : .white.opacity(0.8))
-                            .background(Circle().fill(Color.black.opacity(0.2)))
-                            .padding(4)
+        Color.clear
+            .aspectRatio(1, contentMode: .fit)
+            .overlay(
+                GeometryReader { geo in
+                    ZStack(alignment: .bottomTrailing) {
+                        if let img = image {
+                            Image(uiImage: img)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: geo.size.width, height: geo.size.height)
+                                .clipped()
+                        } else {
+                            SwipiTheme.bandAlt
+                                .frame(width: geo.size.width, height: geo.size.height)
+                        }
+
+                        if isSelected {
+                            SwipiTheme.accentBlue.opacity(0.30)
+                        }
+
+                        if isSelectMode {
+                            VStack {
+                                HStack {
+                                    Spacer()
+                                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 20))
+                                        .foregroundColor(isSelected ? SwipiTheme.accentBlue : .white.opacity(0.85))
+                                        .background(Circle().fill(isSelected ? Color.white : Color.black.opacity(0.35)))
+                                        .padding(6)
+                                }
+                                Spacer()
+                            }
+                        }
+
+                        if item.size > 0 {
+                            Text(item.sizeString)
+                                .font(.system(size: 10, weight: .semibold))
+                                .monospacedDigit()
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(Capsule().fill(Color.black.opacity(0.72)))
+                                .foregroundColor(.white)
+                                .padding(5)
+                        }
                     }
-                    Spacer()
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
                 }
+                .allowsHitTesting(false)
+            )
+            .clipped()
+            .contentShape(Rectangle())
+            .overlay(
+                Rectangle()
+                    .strokeBorder(isSelected ? SwipiTheme.accentBlue : Color.clear, lineWidth: 2)
+                    .allowsHitTesting(false)
+            )
+            .onAppear {
+                loadImage()
             }
-            
-            Text(item.sizeString)
-                .font(.caption2)
-                .padding(4)
-                .background(Color.black.opacity(0.6))
-                .foregroundColor(.white)
-                .cornerRadius(4)
-                .padding(4)
-        }
-        .onAppear {
-            loadImage()
-        }
-        .onDisappear {
-            cancelImageLoad() // Optimization 4: Cancel pending loads if cell scrolls offscreen
-        }
+            .onChange(of: item.id) { _, _ in
+                cancelImageLoad()
+                image = nil
+                loadImage()
+            }
+            .onDisappear {
+                cancelImageLoad()
+            }
     }
-    
+
     private func loadImage() {
-        // Optimization 3: Check cache first to avoid redundant loading on scroll
-        if let cached = ImageCache.shared.get(item.id) {
+        let requestedID = item.id
+        if let cached = ImageCache.shared.get(requestedID) {
             self.image = cached
             return
         }
-        
+
         let manager = PHImageManager.default()
         let options = PHImageRequestOptions()
         options.isNetworkAccessAllowed = true
         options.deliveryMode = .opportunistic
-        
-        self.requestID = manager.requestImage(for: item.asset, targetSize: CGSize(width: 200, height: 200), contentMode: .aspectFill, options: options) { result, _ in
+
+        self.requestID = manager.requestImage(for: item.asset, targetSize: CGSize(width: 240, height: 240), contentMode: .aspectFill, options: options) { result, _ in
             if let result = result {
-                ImageCache.shared.set(item.id, image: result)
+                ImageCache.shared.set(requestedID, image: result)
                 DispatchQueue.main.async {
-                    self.image = result
+                    if self.item.id == requestedID {
+                        self.image = result
+                    }
                     self.requestID = nil
                 }
             }
         }
     }
-    
+
     private func cancelImageLoad() {
         if let id = requestID {
             PHImageManager.default().cancelImageRequest(id)
